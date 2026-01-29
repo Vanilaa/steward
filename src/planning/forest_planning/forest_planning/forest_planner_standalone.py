@@ -51,7 +51,9 @@ def create_forest_plan(
         do_plotting: Whether to show matplotlib plots
 
     Returns:
-        numpy array representing the forest plan (1 = plant here, 0 = don't plant)
+        Tuple of:
+        - plan: numpy array representing the forest plan (1 = plant here, 0 = don't plant)
+        - seedling_coords_meters: list of (x, y) tuples with seedling positions in meters
     """
     RES = plan_resolution
     MINIMUM_SPACING_METERS = minimum_spacing
@@ -94,7 +96,9 @@ def create_forest_plan(
     # Create the plan array
     plan = np.zeros_like(bounds_classified)
 
-    current_seedling_count = 0
+    # Store seedling coordinates (row, col) in pixels
+    seedling_coords = []
+
     rng = np.random.default_rng()
 
     # Heuristic for max iterations - algorithm asymptotically approaches max density
@@ -121,10 +125,14 @@ def create_forest_plan(
 
         # Mark this cell as planted
         plan[random_idx[0], random_idx[1]] = 1
-        current_seedling_count += 1
+        seedling_coords.append((random_idx[0], random_idx[1]))
 
+    current_seedling_count = len(seedling_coords)
     elapsed = time() - start_time
     print(f"Forest Plan generated with {current_seedling_count} seedlings in {elapsed:.2f}s")
+
+    # Convert pixel coords to meters (origin at top-left)
+    seedling_coords_meters = [(col * RES, row * RES) for row, col in seedling_coords]
 
     # Calculate density statistics
     plantable_area_px = np.sum(bounds_classified == BoundCell.PLANT_HERE)
@@ -132,40 +140,54 @@ def create_forest_plan(
     density = current_seedling_count / plantable_area_m2 if plantable_area_m2 > 0 else 0
     print(f"Plantable area: {plantable_area_m2:.1f} m², Density: {density:.2f} seedlings/m²")
 
-    if do_plotting:
-        fig, axs = plt.subplots(ncols=2, nrows=2, figsize=(10.0, 10.0), layout="constrained")
+    # Calculate extent for coordinate display (in meters)
+    map_width_m = GRID_SIZE * RES
+    map_height_m = GRID_SIZE * RES
+    extent = [0, map_width_m, map_height_m, 0]  # [left, right, bottom, top]
 
+    if do_plotting:
+        fig, axs = plt.subplots(ncols=2, nrows=2, figsize=(12.0, 12.0), layout="constrained")
+
+        # Planting bounds with coordinates
         axs[0, 0].set_title("Planting bounds")
-        axs[0, 0].imshow(bounds_classified, cmap='viridis')
+        axs[0, 0].imshow(bounds_classified, cmap='viridis', extent=extent)
+        axs[0, 0].set_xlabel("X (meters)")
+        axs[0, 0].set_ylabel("Y (meters)")
 
         if heightmap is not None:
-            axs[1, 0].imshow(heightmap)
+            axs[1, 0].imshow(heightmap, extent=extent)
             axs[1, 0].set(title="Height map")
+            axs[1, 0].set_xlabel("X (meters)")
+            axs[1, 0].set_ylabel("Y (meters)")
         else:
-            axs[1, 0].text(0.5, 0.5, "No heightmap", ha='center', va='center')
+            axs[1, 0].text(0.5, 0.5, "No heightmap", ha='center', va='center', transform=axs[1, 0].transAxes)
             axs[1, 0].set(title="Height map (not loaded)")
 
         if imagery is not None:
-            axs[1, 1].imshow(imagery)
+            axs[1, 1].imshow(imagery, extent=extent)
             axs[1, 1].set(title="Satellite imagery")
+            axs[1, 1].set_xlabel("X (meters)")
+            axs[1, 1].set_ylabel("Y (meters)")
         else:
-            axs[1, 1].text(0.5, 0.5, "No imagery", ha='center', va='center')
+            axs[1, 1].text(0.5, 0.5, "No imagery", ha='center', va='center', transform=axs[1, 1].transAxes)
             axs[1, 1].set(title="Satellite imagery (not loaded)")
 
-        # Show plan with seedling locations
-        axs[0, 1].imshow(plan, cmap='Greens')
+        # Show plan with seedling locations using scatter plot for visibility
+        axs[0, 1].imshow(bounds_classified, cmap='Greys', alpha=0.3, extent=extent)
+        if seedling_coords_meters:
+            xs, ys = zip(*seedling_coords_meters)
+            axs[0, 1].scatter(xs, ys, c='green', s=15, marker='o', alpha=0.8, edgecolors='darkgreen', linewidths=0.5)
         print(f"Displaying {current_seedling_count} seedlings in plot.")
         axs[0, 1].set(title=f"Forest plan ({current_seedling_count} seedlings)")
+        axs[0, 1].set_xlabel("X (meters)")
+        axs[0, 1].set_ylabel("Y (meters)")
+        axs[0, 1].set_xlim(0, map_width_m)
+        axs[0, 1].set_ylim(map_height_m, 0)  # Invert Y to match image coordinates
 
-        # Remove ticks for cleaner look
-        for ax in axs.flat:
-            ax.set_xticks([])
-            ax.set_yticks([])
-
-        plt.suptitle(f"Forest Planner Output\nSpacing: {minimum_spacing}m, Resolution: {plan_resolution}m/px")
+        plt.suptitle(f"Forest Planner Output\nSpacing: {minimum_spacing}m, Resolution: {plan_resolution}m/px, Area: {map_width_m:.0f}x{map_height_m:.0f}m")
         plt.show()
 
-    return plan
+    return plan, seedling_coords_meters
 
 
 def main():
@@ -199,19 +221,59 @@ def main():
         print("      heightmap.jpg")
         return
 
-    plan = create_forest_plan(
+    plan_resolution = 0.2  # meters per pixel
+    plan, seedling_coords_meters = create_forest_plan(
         bounds_path=str(bounds_path),
         imagery_path=str(imagery_path) if imagery_path.exists() else None,
         heightmap_path=str(heightmap_path) if heightmap_path.exists() else None,
-        plan_resolution=0.2,  # meters per pixel
+        plan_resolution=plan_resolution,
         minimum_spacing=1.0,  # meters between seedlings
         do_plotting=True,
     )
 
-    # Save the plan to repo root
-    output_path = repo_root / "forest_plan_output.png"
-    cv2.imwrite(str(output_path), (plan * 255).astype(np.uint8))
-    print(f"Plan saved to: {output_path}")
+    # Create a better output image with visible tree markers
+    output_img = cv2.imread(str(bounds_path))
+    if output_img is None:
+        output_img = np.zeros((plan.shape[0], plan.shape[1], 3), dtype=np.uint8)
+
+    # Draw circles at each seedling location
+    marker_radius = max(3, int(0.5 / plan_resolution))  # At least 3px, or 0.5m radius
+    for x_m, y_m in seedling_coords_meters:
+        col = int(x_m / plan_resolution)
+        row = int(y_m / plan_resolution)
+        cv2.circle(output_img, (col, row), marker_radius, (0, 255, 0), -1)  # Green filled circle
+        cv2.circle(output_img, (col, row), marker_radius, (0, 100, 0), 1)   # Dark green border
+
+    # Add coordinate grid
+    grid_spacing_m = 10  # Grid lines every 10 meters
+    grid_spacing_px = int(grid_spacing_m / plan_resolution)
+    height, width = output_img.shape[:2]
+
+    for x in range(0, width, grid_spacing_px):
+        cv2.line(output_img, (x, 0), (x, height), (128, 128, 128), 1)
+        # Add coordinate label
+        label = f"{x * plan_resolution:.0f}m"
+        cv2.putText(output_img, label, (x + 2, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+
+    for y in range(0, height, grid_spacing_px):
+        cv2.line(output_img, (0, y), (width, y), (128, 128, 128), 1)
+        label = f"{y * plan_resolution:.0f}m"
+        cv2.putText(output_img, label, (2, y + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+
+    # Save the annotated output image (in same folder as script)
+    script_dir = Path(__file__).parent / "output"
+    output_path = script_dir / "forest_plan_output.png"
+    print(f"Saving plan image to: {output_path}")
+    cv2.imwrite(str(output_path), output_img)
+    print(f"Plan image saved to: {output_path}")
+
+    # Also save coordinates to CSV for easy access
+    csv_path = script_dir / "forest_plan_coordinates.csv"
+    with open(csv_path, 'w') as f:
+        f.write("tree_id,x_meters,y_meters\n")
+        for i, (x, y) in enumerate(seedling_coords_meters):
+            f.write(f"{i},{x:.3f},{y:.3f}\n")
+    print(f"Coordinates saved to: {csv_path}")
 
 
 if __name__ == "__main__":
